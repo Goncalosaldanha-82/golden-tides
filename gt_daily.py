@@ -297,19 +297,29 @@ def main():
                            "--plan"], capture_output=True, text=True, check=True).stdout
     print(" ", plan.strip())
     used = [int(x) for x in re.findall(r"\d+", plan.split("uses scenes")[-1])]
-    for n in used:                                      # vertical versions only for the Short's scenes
+    for n in used:                                      # nice-to-have: native 9:16 images for the Short
         if not (folder / f"v_{n:02d}.png").exists():
-            make_image(prompts[n - 1], folder / f"v_{n:02d}.png", width=768, height=1344, seed=10 + n)
-    for n in range(1, len(prompts) + 1):
-        if not (folder / f"v_{n:02d}.png").exists():
-            shutil.copy(folder / f"scene_{n:02d}.png", folder / f"v_{n:02d}.png")
+            try:
+                make_image(prompts[n - 1], folder / f"v_{n:02d}.png", width=768, height=1344, seed=10 + n)
+            except QuotaWait as w:                      # never block the release for this: clip.py then shows
+                print(f"  vertical image {n} skipped ({str(w)[:60]}); the Short uses the whole scene")
+                break                                   # the whole 16:9 scene over a blurred background
+    lyrics_file = folder / "lyrics.txt"
+    lyrics_file.write_text(song["lyrics"], encoding="utf-8")
+    timing = folder / "aligned.lrc"
+    if not timing.exists():                             # lyric timing heard by Whisper (the model's own LRC
+        r_al = subprocess.run([sys.executable, str(ROOT / "align_lyrics.py"), str(folder / "song.mp3"),  # is
+                               str(lyrics_file), str(timing), "--lang", song.get("lang", "en")],  # unreliable)
+                              capture_output=True, text=True)
+        print(" ", (r_al.stdout or r_al.stderr).strip()[-200:])
     out = ROOT / "output" / f"gt_{day}_{slugify(song['title'])}"
     cmd = [sys.executable, str(ROOT / "clip.py"), "--audio", str(folder / "song.mp3"), "--scenes", str(folder),
            "--title", song["title"], "--subtitle", song["genre"], "--out", str(out),
            "--hook", song.get("hook") or song["title"]]
-    if (folder / "song.lrc").exists():
-        cmd += ["--lrc", str(folder / "song.lrc")]
-    subprocess.run(cmd, check=True)
+    if timing.exists() and timing.read_text(encoding="utf-8").strip():
+        cmd += ["--lrc", str(timing)]
+    if not all((out / f).exists() for f in ("video.mp4", "short.mp4", "thumbnail.jpg")):
+        subprocess.run(cmd, check=True)
     music_credit = credit_file.read_text(encoding="utf-8")
     pending_dir, folder = folder, out
     digest = sha256(folder / "audio.wav")

@@ -135,6 +135,38 @@ def paint_cover(ctx, img, W, H, zoom, dx, dy):
     ctx.restore()
 
 
+def vertical_composite(img, W=1080, H=1920):
+    """9:16 frame from a 16:9 scene without cropping anyone: the whole image across the width, over a
+    blurred, darkened copy of itself filling the background."""
+    out = cairo.ImageSurface(cairo.FORMAT_ARGB32, W, H)
+    ctx = cairo.Context(out)
+    iw, ih = img.get_width(), img.get_height()
+    small = cairo.ImageSurface(cairo.FORMAT_ARGB32, 36, 64)          # blur = shrink a lot, then enlarge
+    sc = cairo.Context(small)
+    k = max(36 / iw, 64 / ih)
+    sc.scale(k, k)
+    sc.set_source_surface(img, -(iw - 36 / k) / 2, -(ih - 64 / k) / 2)
+    sc.paint()
+    ctx.save()
+    ctx.scale(W / 36, H / 64)
+    ctx.set_source_surface(small, 0, 0)
+    ctx.get_source().set_filter(cairo.FILTER_BILINEAR)
+    ctx.paint()
+    ctx.restore()
+    ctx.set_source_rgba(0, 0, 0, 0.35)
+    ctx.paint()
+    s = W / iw * 1.0
+    y0 = (H - ih * s) / 2
+    ctx.save()
+    ctx.translate(0, y0)
+    ctx.scale(s, s)
+    ctx.set_source_surface(img, 0, 0)
+    ctx.get_source().set_filter(cairo.FILTER_GOOD)
+    ctx.paint()
+    ctx.restore()
+    return out
+
+
 def text_w(ctx, s, font, size, weight=cairo.FONT_WEIGHT_BOLD, spacing=0.0):
     ctx.select_font_face(font, cairo.FONT_SLANT_NORMAL, weight)
     ctx.set_font_size(size)
@@ -349,7 +381,10 @@ def main():
     H = [load(p) for p in h_imgs]
     if not a.short_only:
         render(an, shots, H, wav, out / "video.mp4", 1920, 1080, title, sub, lyrics)
-    V = [load(p) for p in v_imgs] if len(v_imgs) == len(h_imgs) else H
+    V = []                                                        # native 9:16 scene if made, else composite
+    for n_, img in enumerate(H, 1):
+        vp = sc / f"v_{n_:02d}.png"
+        V.append(load(vp) if vp.exists() else vertical_composite(img))
     render(an, shots, V, wav, out / "short.mp4", 1080, 1920, title, sub, lyrics, hook=(a.hook or title).upper(),
            start=s0, dur=short_dur, short=True)
     hot_scene = max(range(len(H)), key=lambda j: sum(e - s for s, e, x, hot in shots if x == j and hot) or 0)
