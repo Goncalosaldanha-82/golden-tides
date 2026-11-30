@@ -42,7 +42,7 @@ MUSIC_CREDIT = "Music generated with YuE (open-source AI model) on Hugging Face.
 ACE_CREDIT = "Music generated with ACE-Step 1.5 (open-source AI model, Apache-2.0) on Hugging Face."
 COVER_CREDIT = "Images generated with FLUX.1-schnell (Apache-2.0)."
 PENDING = ROOT / "pending"
-ACE_SPACES = ["Kansasfan/Ace-Step-v1.5", "ACE-Step/Ace-Step-v1.5"]
+ACE_SPACES = ["Kansasfan/Ace-Step-v1.5", "abelinoo/Ace-Step-v1.5", "Blursed/Ace-Step-v1.5", "ACE-Step/Ace-Step-v1.5"]
 SCENE_STYLE = ("Cinematic music video still, {scene}. {character}. Natural candid photography, realistic skin and "
                "natural proportions, dramatic cinematic lighting, shallow depth of field, rich colour grade, "
                "anamorphic film look, sharp focus, no text, no watermark")
@@ -184,14 +184,12 @@ def ace_music(song, folder):
             except Exception as exc:
                 quota_check(exc)
                 print(f"  ACE-Step {model} on {space} failed: {str(exc)[:200]}")
-                if "duration" in str(exc).lower():
-                    continue                            # too long for the free tier: try the smaller model
-                break
+                continue                                # try the smaller model / next Space
             (folder / "ace_result.txt").write_text(repr(r)[:20000], encoding="utf-8")   # for diagnosis
             audio = find_files(list(r[:9]), AUDIO_EXT)
-            if not audio:
+            if not audio:                               # e.g. a temporary fault in that Space: try the other
                 print(f"  ACE-Step {model} on {space}: no audio file in the answer ({str(r[10])[:160]})")
-                break
+                continue                                # model size, then the next copy of the Space
             fetch(audio[0], folder / "song.mp3")
             ok, secs = audio_ok(folder / "song.mp3")
             print(f"  ACE-Step {model} ({space}): {secs:.0f}s {'OK' if ok else 'rejected'}")
@@ -297,13 +295,8 @@ def main():
                            "--plan"], capture_output=True, text=True, check=True).stdout
     print(" ", plan.strip())
     used = [int(x) for x in re.findall(r"\d+", plan.split("uses scenes")[-1])]
-    for n in used:                                      # nice-to-have: native 9:16 images for the Short
-        if not (folder / f"v_{n:02d}.png").exists():
-            try:
-                make_image(prompts[n - 1], folder / f"v_{n:02d}.png", width=768, height=1344, seed=10 + n)
-            except QuotaWait as w:                      # never block the release for this: clip.py then shows
-                print(f"  vertical image {n} skipped ({str(w)[:60]}); the Short uses the whole scene")
-                break                                   # the whole 16:9 scene over a blurred background
+    # the Short shows each whole scene over a blurred copy of itself (clip.py): no extra images needed,
+    # which keeps the daily free image allowance for the story scenes
     lyrics_file = folder / "lyrics.txt"
     lyrics_file.write_text(song["lyrics"], encoding="utf-8")
     timing = folder / "aligned.lrc"
