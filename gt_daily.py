@@ -42,6 +42,8 @@ MUSIC_CREDIT = "Music generated with YuE (open-source AI model) on Hugging Face.
 ACE_CREDIT = "Music generated with ACE-Step 1.5 (open-source AI model, Apache-2.0) on Hugging Face."
 COVER_CREDIT = "Images generated with FLUX.1-schnell (Apache-2.0)."
 PENDING = ROOT / "pending"
+INTENSITY = (", high energy, powerful emotional lead vocal full of passion, huge anthemic singalong chorus, "
+             "explosive drop with heavy punchy drums and deep sub bass, goosebumps build-ups, crisp loud modern mix")
 ACE_SPACES = ["Kansasfan/Ace-Step-v1.5", "abelinoo/Ace-Step-v1.5", "Blursed/Ace-Step-v1.5", "ACE-Step/Ace-Step-v1.5"]
 SCENE_STYLE = ("Cinematic music video still, {scene}. {character}. Natural candid photography, realistic skin and "
                "natural proportions, dramatic cinematic lighting, shallow depth of field, rich colour grade, "
@@ -175,7 +177,7 @@ def ace_music(song, folder):
                 ep = c.view_api(return_format="dict", print_info=False)["named_endpoints"]["/generation_wrapper"]
                 kw = {p["parameter_name"]: p.get("parameter_default") for p in ep["parameters"]}
                 kw.update(selected_model=model, generation_mode="custom", simple_query_input="",
-                          simple_vocal_language=song.get("lang", "en"), param_4=song["style"],
+                          simple_vocal_language=song.get("lang", "en"), param_4=song["style"] + INTENSITY,
                           param_5=song["lyrics"], param_6=float(song.get("bpm", 0)), param_9=song.get("lang", "en"),
                           param_14=None, param_15=float(song.get("seconds", 150)), param_16=1, param_17=None,
                           param_18="", param_19=0.0, param_20=-1.0, param_44=True, param_46=1.0,

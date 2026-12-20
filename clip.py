@@ -119,8 +119,45 @@ def read_lrc(path, dur):
 
 
 # ----------------------------------------------------------------------------- drawing helpers
-def load(path):
-    return cairo.ImageSurface.create_from_png(str(path))
+def load(path, vibrance=1.28, contrast=1.10):
+    """scene image with a vivid grade (saturation + contrast), like the viral edits"""
+    src = cairo.ImageSurface.create_from_png(str(path))
+    img = cairo.ImageSurface(cairo.FORMAT_ARGB32, src.get_width(), src.get_height())
+    c = cairo.Context(img)
+    c.set_source_surface(src, 0, 0)
+    c.paint()
+    img.flush()
+    h, w = img.get_height(), img.get_width()
+    buf = np.ndarray((h, img.get_stride() // 4, 4), np.uint8, img.get_data())[:, :w, :3]
+    f = buf.astype(np.float32) / 255.0
+    gray = f.mean(axis=2, keepdims=True)
+    f = gray + (f - gray) * vibrance
+    f = (f - 0.5) * contrast + 0.5
+    buf[:] = np.clip(f * 255, 0, 255).astype(np.uint8)
+    img.mark_dirty()
+    return img
+
+
+def hook_start(a, lyrics):
+    """time of the hook: the first time the most repeated lyric line (the chorus) is sung, on a bar"""
+    if lyrics:
+        from collections import Counter
+        key = lambda x: re.sub(r"[^a-z]", "", x.lower())
+        common = Counter(key(t) for _, _, t in lyrics).most_common(1)[0]
+        if common[1] >= 2:                              # the chorus: of its occurrences, the one with most energy
+            occ = [st for st, _, tx in lyrics if key(tx) == common[0]]
+            t = max(occ, key=lambda x: energy_at(a, x + 2.0) + (0.15 if energy_at(a, x + 2.0) > 0.55 and x == min(
+                [o for o in occ if energy_at(a, o + 2.0) > 0.55] or [x]) else 0))
+            bars = [b for b in a["bars"] if b <= t - 0.15]
+            return float(bars[-1]) if bars else max(0.0, t - 0.5)
+    return strongest_window(a, 18)
+
+
+def edit_shots(a, start, dur, n_scenes):
+    """the Short: a cut every 2 beats through all the scenes (fast, like the viral edits)"""
+    b = [x for x in a["beats"] if start <= x < start + dur]
+    cuts = [start] + b[1::2] + [start + dur]
+    return [(cuts[j], cuts[j + 1], j % n_scenes, True) for j in range(len(cuts) - 1) if cuts[j + 1] > cuts[j]]
 
 
 def paint_cover(ctx, img, W, H, zoom, dx, dy):
@@ -155,10 +192,10 @@ def vertical_composite(img, W=1080, H=1920):
     ctx.restore()
     ctx.set_source_rgba(0, 0, 0, 0.35)
     ctx.paint()
-    s = W / iw * 1.0
-    y0 = (H - ih * s) / 2
+    s = W / iw * 1.22                                        # a bit wider than the frame: more immersive,
+    y0 = (H - ih * s) / 2                                     # only the far left/right edges are trimmed
     ctx.save()
-    ctx.translate(0, y0)
+    ctx.translate(-(iw * s - W) / 2, y0)
     ctx.scale(s, s)
     ctx.set_source_surface(img, 0, 0)
     ctx.get_source().set_filter(cairo.FILTER_GOOD)
@@ -228,7 +265,8 @@ def render(a, shots, imgs, wav, out, W, H, title, subtitle, lyrics, hook=None, s
         grains.append(g)
     cmd = [FF, "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgra", "-s", f"{W}x{H}", "-r", str(FPS),
            "-i", "-", "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", str(wav),
-           "-af", f"afade=t=in:st=0:d=0.4,afade=t=out:st={max(0, dur - 2):.2f}:d=2",
+           "-af", (f"afade=t=in:st=0:d=0.05,afade=t=out:st={max(0, dur - 0.3):.2f}:d=0.3" if short else
+                   f"afade=t=in:st=0:d=0.4,afade=t=out:st={max(0, dur - 2):.2f}:d=2"),
            "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "256k",
            "-shortest", "-movflags", "+faststart", str(out)]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
@@ -242,13 +280,17 @@ def render(a, shots, imgs, wav, out, W, H, title, subtitle, lyrics, hook=None, s
         # camera: slow push / drift, direction alternates per shot; beat punch when hot
         bprev = beats[beats <= t]
         since = t - bprev[-1] if len(bprev) else 9
-        punch = 0.035 * math.exp(-since / 0.12) if hot else 0.0
+        punch = (0.05 if short else 0.04) * math.exp(-since / 0.11) if hot else 0.008 * math.exp(-since / 0.15)
+        bars_prev = a["bars"][a["bars"] <= t]
+        sb = t - bars_prev[-1] if len(bars_prev) else 9
+        shake = (14 if short else 10) * math.exp(-sb / 0.09) if hot else 0.0
         zoom = 1.06 + 0.10 * p * (1 if k % 2 == 0 else -1) * 0.6 + punch + (0.06 if k % 2 else 0)
         dx = (p - 0.5) * 0.04 * (1 if k % 3 == 0 else -1)
         dy = (0.5 - p) * 0.02 * (1 if k % 2 else -1)
         ctx.set_source_rgb(0, 0, 0)
         ctx.paint()
-        paint_cover(ctx, imgs[idx % len(imgs)], W, H, zoom, dx, dy)
+        paint_cover(ctx, imgs[idx % len(imgs)], W, H, zoom,
+                    dx + shake * math.sin(t * 91) / W, dy + shake * math.cos(t * 77) / H)
         # crossfade from the previous shot in calm parts
         if k > 0 and not hot and t - s0 < 0.8:
             pv = shots[k - 1]
@@ -269,8 +311,15 @@ def render(a, shots, imgs, wav, out, W, H, title, subtitle, lyrics, hook=None, s
         ctx.set_source(vig)
         ctx.paint()
         # flash on a hard cut
-        if hot and t - s0 < 0.2:
-            ctx.set_source_rgba(1, 0.95, 0.88, 0.35 * (1 - (t - s0) / 0.2))
+        if hot and t - s0 < 0.18:
+            ctx.set_source_rgba(1, 0.95, 0.88, 0.42 * (1 - (t - s0) / 0.18))
+            ctx.paint()
+        if hot and sb < 0.5:                                    # warm light leak on the bar
+            lx = W * (0.15 + 0.7 * sb / 0.5)
+            leak = cairo.RadialGradient(lx, H * 0.3, 10, lx, H * 0.3, max(W, H) * 0.45)
+            leak.add_color_stop_rgba(0, 1.0, 0.55, 0.2, 0.22 * (1 - sb / 0.5))
+            leak.add_color_stop_rgba(1, 1.0, 0.55, 0.2, 0.0)
+            ctx.set_source(leak)
             ctx.paint()
         # grain
         ctx.save()
@@ -292,16 +341,30 @@ def render(a, shots, imgs, wav, out, W, H, title, subtitle, lyrics, hook=None, s
             draw_text(ctx, title, W / 2, H * 0.52, DISPLAY, H * 0.15, (1, 0.97, 0.9), al, spacing=H * 0.012,
                       glow=0.18, max_w=W * 0.86, weight=cairo.FONT_WEIGHT_NORMAL)
             draw_text(ctx, subtitle, W / 2, H * 0.60, TEXT, H * 0.03, (1, 0.82, 0.5), al * 0.95, spacing=H * 0.012)
-        if short and hook and lt < dur:                         # Short: hook on screen all the way
-            al = min(1, lt / 0.4)
-            lines = wrap(ctx, hook, DISPLAY, W * 0.12, W * 0.86)
-            for n, ln in enumerate(lines[:3]):
-                draw_text(ctx, ln, W / 2, H * 0.16 + n * W * 0.13, DISPLAY, W * 0.12, (1, 0.97, 0.9), al,
-                          spacing=W * 0.006, glow=0.15, max_w=W * 0.9, weight=cairo.FONT_WEIGHT_NORMAL)
-            draw_text(ctx, title + "  ·  " + subtitle, W / 2, H * 0.93, TEXT, W * 0.032, (1, 0.85, 0.55), 0.9,
-                      spacing=W * 0.004, max_w=W * 0.9)
+        if short:
+            draw_text(ctx, title, W / 2, H * 0.085, DISPLAY, W * 0.075, (1, 0.97, 0.9), 0.95, spacing=W * 0.006,
+                      glow=0.12, max_w=W * 0.8, weight=cairo.FONT_WEIGHT_NORMAL)
+            cur = next(((s, e, txt) for s, e, txt in lyrics if s <= t < e), None)
+            words = []
+            if cur:
+                s, e, txt = cur
+                ws = txt.replace(",", "").split()
+                step = max(0.12, (e - s) * 0.85 / max(1, len(ws)))
+                n_on = min(len(ws), int((t - s) / step) + 1)
+                words = ws[max(0, n_on - 3):n_on]               # the last 3 words sung, newest biggest
+                new_age = (t - s) - (n_on - 1) * step
+            elif not lyrics and hook:
+                words, new_age = hook.split()[:3], 1.0
+            for n, wd in enumerate(words):
+                newest = n == len(words) - 1
+                pop = 1.0 + (0.35 * max(0.0, 1 - new_age / 0.12) if newest else 0)
+                size = W * (0.16 if newest else 0.10) * pop
+                y = H * 0.50 + (n - len(words) + 1) * W * 0.13
+                draw_text(ctx, wd.upper(), W / 2, y, DISPLAY, size, (1, 0.83, 0.4) if newest else (1, 1, 1),
+                          1.0 if newest else 0.75, spacing=W * 0.004, glow=0.3 if newest else 0.0, max_w=W * 0.92,
+                          weight=cairo.FONT_WEIGHT_NORMAL)
         cur = next(((s, e, txt) for s, e, txt in lyrics if s <= t < e), None)
-        if cur and (short or lt >= 5.0):
+        if cur and not short and lt >= 5.0:
             s, e, txt = cur
             al = min(1, (t - s) / 0.15, (e - t) / 0.2)
             size = (H * 0.062) if not short else W * 0.075
@@ -320,10 +383,21 @@ def render(a, shots, imgs, wav, out, W, H, title, subtitle, lyrics, hook=None, s
                 draw_text(ctx, ln, W / 2, base_y + n * size * 1.25, TEXT, size, (1, 1, 1), al, colors=cols,
                           max_w=W * 0.9)
         # fade in/out
-        f = min(1.0, (i / FPS) / 0.6, (dur - i / FPS) / 1.5)
-        if f < 1:
-            ctx.set_source_rgba(0, 0, 0, 1 - max(0.0, f))
-            ctx.paint()
+        if short:
+            if i == 0:
+                first = cairo.ImageSurface(cairo.FORMAT_ARGB32, W, H)
+                fc = cairo.Context(first)
+                surf.flush()
+                fc.set_source_surface(surf, 0, 0)
+                fc.paint()
+            elif dur - lt < 0.35:                               # crossfade into the first frame: loops forever
+                ctx.set_source_surface(first, 0, 0)
+                ctx.paint_with_alpha(1 - (dur - lt) / 0.35)
+        else:
+            f = min(1.0, (i / FPS) / 0.6, (dur - i / FPS) / 1.5)
+            if f < 1:
+                ctx.set_source_rgba(0, 0, 0, 1 - max(0.0, f))
+                ctx.paint()
         surf.flush()
         proc.stdin.write(bytes(surf.get_data()))
     proc.stdin.close()
@@ -370,13 +444,15 @@ def main():
     h_imgs = sorted(sc.glob("scene_*.png"))
     v_imgs = sorted(sc.glob("v_*.png"))
     shots = schedule(an, len(h_imgs))
-    s0 = strongest_window(an, 30)
-    short_dur = min(30.0, an["dur"] - s0)
-    used = sorted({s[2] for s in shots if s[1] > s0 and s[0] < s0 + short_dur})
-    print(f"tempo {an['tempo']:.0f} BPM, {len(shots)} shots, short from {s0:.1f}s uses scenes {[u + 1 for u in used]}")
+    lyrics = read_lrc(a.lrc, an["dur"]) if a.lrc and Path(a.lrc).exists() else []
+    s0 = hook_start(an, lyrics)
+    bar_len = float(np.median(np.diff(an["bars"]))) if len(an["bars"]) > 2 else 2.0
+    short_dur = min(an["dur"] - s0, bar_len * max(4, round(18 / bar_len)))   # ~18 s, whole bars (clean loop)
+    used = list(range(len(h_imgs)))
+    print(f"tempo {an['tempo']:.0f} BPM, {len(shots)} shots, short from {s0:.1f}s ({short_dur:.1f}s) "
+          f"uses scenes {[u + 1 for u in used]}")
     if a.plan:
         return
-    lyrics = read_lrc(a.lrc, an["dur"]) if a.lrc and Path(a.lrc).exists() else []
     title, sub = a.title.upper(), a.subtitle.upper()
     H = [load(p) for p in h_imgs]
     if not a.short_only:
@@ -385,8 +461,8 @@ def main():
     for n_, img in enumerate(H, 1):
         vp = sc / f"v_{n_:02d}.png"
         V.append(load(vp) if vp.exists() else vertical_composite(img))
-    render(an, shots, V, wav, out / "short.mp4", 1080, 1920, title, sub, lyrics, hook=(a.hook or title).upper(),
-           start=s0, dur=short_dur, short=True)
+    render(an, edit_shots(an, s0, short_dur, len(V)), V, wav, out / "short.mp4", 1080, 1920, title, sub, lyrics,
+           hook=(a.hook or title).upper(), start=s0, dur=short_dur, short=True)
     hot_scene = max(range(len(H)), key=lambda j: sum(e - s for s, e, x, hot in shots if x == j and hot) or 0)
     thumbnail(H, hot_scene, title, sub, out / "thumbnail.jpg")
     print("ready:", out / "video.mp4", out / "short.mp4", out / "thumbnail.jpg")
